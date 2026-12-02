@@ -103,7 +103,7 @@ router.get('/:ownerType', async (req: UserAuthRequest, res) => {
         ) AS t(value)
         WHERE c.owner_id = ${ownerId}
           AND c.owner_type = ${ownerType}
-          AND t.value = ANY(${tagIds}::text[])
+          AND t.value IN (SELECT jsonb_array_elements_text(${JSON.stringify(tagIds)}::jsonb))
       `);
       const resultRows: TagInUseRow[] = Array.isArray(result)
         ? (result as unknown as TagInUseRow[])
@@ -120,7 +120,8 @@ router.get('/:ownerType', async (req: UserAuthRequest, res) => {
 
     res.send(updatedResult);
   } catch (error) {
-    res.status(500).send({ error: error.message });
+    console.error('Failed to fetch tags', error);
+    res.status(500).send({ error: 'An error occurred while fetching tags.' });
   }
 });
 
