@@ -27,7 +27,10 @@ const EMPTY_METHODS = []
 const getApiErrorMessage = (error, fallback) => {
 	const apiError = error?.response?.data?.error
 	if (typeof apiError === 'string' && apiError.trim()) return apiError
-	if (typeof apiError?.developerMessage === 'string' && apiError.developerMessage.trim()) {
+	if (
+		typeof apiError?.developerMessage === 'string' &&
+		apiError.developerMessage.trim()
+	) {
 		return apiError.developerMessage
 	}
 	if (typeof apiError?.message === 'string' && apiError.message.trim()) {
@@ -447,13 +450,16 @@ export const VerificationModal = ({ open, onClose }) => {
 					<Alert severity="error" sx={{ mb: 2 }}>
 						{getApiErrorMessage(
 							sendValidationError,
-						'We could not resend your verification code. Please try again.'
+							'We could not resend your verification code. Please try again.'
 						)}
 					</Alert>
 				)}
 				<Typography sx={styles.error}>
 					{verifyError
-						? getApiErrorMessage(verifyError, 'The verification code could not be verified. Please try again.')
+						? getApiErrorMessage(
+								verifyError,
+								'The verification code could not be verified. Please try again.'
+							)
 						: ''}
 				</Typography>
 
@@ -463,8 +469,8 @@ export const VerificationModal = ({ open, onClose }) => {
 							<Timer onTimerComplete={() => setEnableResend(true)} />
 						)}
 						<Typography
-							disabled={!enableResend}
-							onClick={enableResend ? handleResendCode : undefined}
+							disabled={!enableResend || isSendingOtp}
+							onClick={enableResend && !isSendingOtp ? handleResendCode : undefined}
 							sx={{
 								color: enableResend ? 'inherit' : 'rgba(0, 0, 0, 0.6)',
 								cursor: enableResend ? 'pointer' : 'not-allowed',
@@ -485,7 +491,7 @@ export const VerificationModal = ({ open, onClose }) => {
 				<Button
 					type="submit"
 					variant="contained"
-					disabled={verificationCode.length < 6}
+					disabled={verificationCode.length < 6 || isVerifyingOtp}
 					sx={styles.verifyButton}
 					endIcon={isVerifyingOtp && <CircularProgress size={'14px'} />}
 				>
