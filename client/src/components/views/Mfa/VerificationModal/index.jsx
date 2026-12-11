@@ -1,5 +1,5 @@
 /* eslint-disable react-hooks/exhaustive-deps */
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
 	Box,
 	Typography,
@@ -8,7 +8,8 @@ import {
 	RadioGroup,
 	FormControlLabel,
 	Divider,
-	CircularProgress
+	CircularProgress,
+	Alert
 } from '@mui/material'
 
 import { styles } from './styles'
@@ -21,14 +22,44 @@ import OTPInput from 'react-otp-input'
 import Timer from '../../../shared/Timer'
 import useVerifyVerificationCode from '../../../../API/validation/useVerifyVerificationCode'
 
+const EMPTY_METHODS = []
+
+const getApiErrorMessage = (error, fallback) => {
+	const apiError = error?.response?.data?.error
+	if (typeof apiError === 'string' && apiError.trim()) return apiError
+	if (
+		typeof apiError?.developerMessage === 'string' &&
+		apiError.developerMessage.trim()
+	) {
+		return apiError.developerMessage
+	}
+	if (typeof apiError?.message === 'string' && apiError.message.trim()) {
+		return apiError.message
+	}
+	const message = error?.response?.data?.message
+	return typeof message === 'string' && message.trim() ? message : fallback
+}
+
 export const VerificationModal = ({ open, onClose }) => {
-	const { data: mfaData, isSuccess } = useMaskedMFaMethods()
-	const { mutate: sendValidationCode, isPending: isSendingOtp } =
-		useSendValidationCode()
+	const {
+		data: mfaData,
+		isSuccess,
+		isLoading,
+		isFetching,
+		isError,
+		error: mfaError,
+		refetch
+	} = useMaskedMFaMethods()
+	const {
+		mutate: sendValidationCode,
+		isPending: isSendingOtp,
+		error: sendValidationError,
+		reset: resetSendValidationError
+	} = useSendValidationCode()
 	const {
 		mutate: verifyOTP,
 		isPending: isVerifyingOtp,
-		error,
+		error: verifyError,
 		reset: resetVerifyOTPState
 	} = useVerifyVerificationCode()
 	const [step, setStep] = useState(1)
@@ -39,104 +70,156 @@ export const VerificationModal = ({ open, onClose }) => {
 	})
 	const [verificationCode, setVerificationCode] = useState('')
 	const [deliveryMethod, setDeliveryMethod] = useState('sms')
-	const [isGlobalLoading, setIsGlobalLoading] = useState(true)
-
+	const [isAutoSendingCode, setIsAutoSendingCode] = useState(false)
+	const [initializationMessage, setInitializationMessage] = useState('')
 	const [enableResend, setEnableResend] = useState(false)
+	const defaultMethodHandled = useRef(false)
 
-	const emails = mfaData?.methods?.emails || []
-	const phones = mfaData?.methods?.phoneNumbers || []
-	const apps = mfaData?.methods?.authenticatorApps || []
-	const defaultMethodId = mfaData?.defaultMethodId || ''
+	const emails = Array.isArray(mfaData?.methods?.emails)
+		? mfaData.methods.emails
+		: EMPTY_METHODS
+	const phones = Array.isArray(mfaData?.methods?.phoneNumbers)
+		? mfaData.methods.phoneNumbers
+		: EMPTY_METHODS
+	const apps = Array.isArray(mfaData?.methods?.authenticatorApps)
+		? mfaData.methods.authenticatorApps
+		: EMPTY_METHODS
+	const defaultMethodId = mfaData?.defaultMethodId
+		? String(mfaData.defaultMethodId)
+		: ''
 	const defaultMethod = mfaData?.defaultMethod || ''
-
-	function handleDefaultData() {
-		if (defaultMethod && emails && apps && phones) {
-			const dictionary = {
-				email: { ...emails?.find((item) => item?._id === defaultMethodId) },
-				phoneNumber: {
-					...phones?.find((item) => item?._id === defaultMethodId)
-				},
-				authenticatorApp: {
-					...apps?.find((item) => item?._id === defaultMethodId)
-				}
-			}
-
-			const defaultData = dictionary[defaultMethod]
-
-			const data = {
-				id: defaultData?._id,
-				methodType: defaultMethod,
-				value: defaultData?.value
-			}
-
-			if (defaultMethod !== 'authenticatorApp') {
-				const payload = {
-					methodType: data.methodType,
-					methodId: data.id,
-					defaultDeliveryMethod:
-						defaultData?.defaultDeliveryMethod || deliveryMethod
-				}
-
-				if (data.methodType !== 'phoneNumber') {
-					delete payload.defaultDeliveryMethod
-				}
-
-				sendValidationCode(payload, {
-					onSuccess: () => {
-						setStep(2)
-						setEnableResend(false)
-						setIsGlobalLoading(false)
-					}
-				})
-			} else {
-				setIsGlobalLoading(false)
-				setStep(2)
-			}
-
-			if (defaultData) {
-				setSelectedMethod(data)
-
-				setDeliveryMethod(defaultData?.defaultDeliveryMethod || 'sms')
-			}
-		}
-	}
+	const totalMethods = emails.length + phones.length + apps.length
+	const hasMethods = totalMethods > 0
 
 	useEffect(() => {
-		if (isSuccess) handleDefaultData()
-	}, [defaultMethod, emails, phones, apps, defaultMethodId, isSuccess])
+		if (!isSuccess || defaultMethodHandled.current) return
+
+		defaultMethodHandled.current = true
+		const methodsByType = {
+			email: emails,
+			phoneNumber: phones,
+			authenticatorApp: apps
+		}
+		const defaultEntry = methodsByType[defaultMethod]?.find(
+			(item) => String(item?._id || '') === defaultMethodId
+		)
+
+		if (!defaultEntry) {
+			setInitializationMessage(
+				hasMethods
+					? 'Your saved default verification method is unavailable. Choose another method to continue.'
+					: 'No verification methods are configured for this account. Contact your administrator for help restoring access.'
+			)
+			return
+		}
+
+		const method = {
+			id: String(defaultEntry._id),
+			methodType: defaultMethod,
+			value: defaultEntry.value
+		}
+		setSelectedMethod(method)
+		setDeliveryMethod(defaultEntry.defaultDeliveryMethod || 'sms')
+		setInitializationMessage('')
+		resetSendValidationError()
+		resetVerifyOTPState()
+
+		if (defaultMethod === 'authenticatorApp') {
+			setStep(2)
+			return
+		}
+
+		const payload = {
+			methodType: method.methodType,
+			methodId: method.id
+		}
+		if (method.methodType === 'phoneNumber') {
+			payload.defaultDeliveryMethod = defaultEntry.defaultDeliveryMethod || 'sms'
+		}
+
+		setIsAutoSendingCode(true)
+		sendValidationCode(payload, {
+			onSuccess: () => {
+				setStep(2)
+				setEnableResend(false)
+				setIsAutoSendingCode(false)
+			},
+			onError: () => {
+				setStep(1)
+				setIsAutoSendingCode(false)
+			}
+		})
+	}, [
+		isSuccess,
+		defaultMethod,
+		defaultMethodId,
+		emails,
+		phones,
+		apps,
+		hasMethods,
+		sendValidationCode,
+		resetSendValidationError,
+		resetVerifyOTPState
+	])
 
 	const handleContinue = () => {
-		if (selectedMethod.methodType !== 'authenticatorApp') {
-			const payload = {
-				methodType: selectedMethod.methodType,
-				methodId: selectedMethod.id,
-				defaultDeliveryMethod: deliveryMethod
-			}
+		if (!selectedMethod?.id || !selectedMethod?.methodType) {
+			setInitializationMessage('Choose a verification method to continue.')
+			return
+		}
 
-			if (selectedMethod.methodType !== 'phoneNumber') {
-				delete payload.defaultDeliveryMethod
-			}
+		setInitializationMessage('')
+		resetSendValidationError()
+		resetVerifyOTPState()
+		setVerificationCode('')
 
-			sendValidationCode(payload, {
-				onSuccess: () => {
-					setStep(2)
-					setEnableResend(false)
-				}
-			})
-		} else setStep(2)
+		if (selectedMethod.methodType === 'authenticatorApp') {
+			setStep(2)
+			return
+		}
+
+		const payload = {
+			methodType: selectedMethod.methodType,
+			methodId: selectedMethod.id
+		}
+		if (selectedMethod.methodType === 'phoneNumber') {
+			payload.defaultDeliveryMethod = deliveryMethod
+		}
+
+		sendValidationCode(payload, {
+			onSuccess: () => {
+				setStep(2)
+				setEnableResend(false)
+			}
+		})
 	}
 
 	const handleBack = () => {
 		setStep(1)
 		setVerificationCode('')
 		resetVerifyOTPState()
+		resetSendValidationError()
 	}
 
 	const handleResendCode = () => {
-		handleContinue()
-		setEnableResend(false)
-		setVerificationCode('')
-		resetVerifyOTPState()
+		if (selectedMethod.methodType === 'authenticatorApp') return
+
+		const payload = {
+			methodType: selectedMethod.methodType,
+			methodId: selectedMethod.id
+		}
+		if (selectedMethod.methodType === 'phoneNumber') {
+			payload.defaultDeliveryMethod = deliveryMethod
+		}
+
+		resetSendValidationError()
+		sendValidationCode(payload, {
+			onSuccess: () => {
+				setEnableResend(false)
+				setVerificationCode('')
+				resetVerifyOTPState()
+			}
+		})
 	}
 
 	const handleVerifyCode = (e) => {
@@ -144,6 +227,7 @@ export const VerificationModal = ({ open, onClose }) => {
 			e.preventDefault()
 		}
 		if (verificationCode.length === 6) {
+			resetVerifyOTPState()
 			verifyOTP({
 				methodType: selectedMethod.methodType,
 				otp: verificationCode,
@@ -154,9 +238,30 @@ export const VerificationModal = ({ open, onClose }) => {
 
 	const renderMethodSelection = () => (
 		<Box sx={styles.verifyMethodContent}>
+			{initializationMessage && (
+				<Alert severity={hasMethods ? 'info' : 'warning'} sx={{ mb: 2 }}>
+					{initializationMessage}
+				</Alert>
+			)}
+			{sendValidationError && (
+				<Alert severity="error" sx={{ mb: 2 }}>
+					{getApiErrorMessage(
+						sendValidationError,
+						'We could not send your verification code. Check your delivery method and try again.'
+					)}
+				</Alert>
+			)}
 			<RadioGroup
 				value={JSON.stringify(selectedMethod)}
-				onChange={(e) => setSelectedMethod(JSON.parse(e.target.value))}
+				onChange={(e) => {
+					const method = JSON.parse(e.target.value)
+					setSelectedMethod(method)
+					if (method.defaultDeliveryMethod) {
+						setDeliveryMethod(method.defaultDeliveryMethod)
+					}
+					setInitializationMessage('')
+					resetSendValidationError()
+				}}
 			>
 				<Box sx={styles.section}>
 					<Typography sx={styles.sectionTitle}>
@@ -192,7 +297,7 @@ export const VerificationModal = ({ open, onClose }) => {
 					<Box sx={styles.emailListContainer}>
 						{emails?.map((email) => (
 							<FormControlLabel
-								key={email.id}
+								key={email._id}
 								value={JSON.stringify({
 									id: email?._id,
 									methodType: 'email',
@@ -226,7 +331,8 @@ export const VerificationModal = ({ open, onClose }) => {
 								value={JSON.stringify({
 									id: phone?._id,
 									methodType: 'phoneNumber',
-									value: phone?.value
+									value: phone?.value,
+									defaultDeliveryMethod: phone?.defaultDeliveryMethod || 'sms'
 								})}
 								key={phone._id}
 								control={<Radio sx={styles.radio} />}
@@ -340,8 +446,21 @@ export const VerificationModal = ({ open, onClose }) => {
 					/>
 				</Box>
 
+				{sendValidationError && (
+					<Alert severity="error" sx={{ mb: 2 }}>
+						{getApiErrorMessage(
+							sendValidationError,
+							'We could not resend your verification code. Please try again.'
+						)}
+					</Alert>
+				)}
 				<Typography sx={styles.error}>
-					{error?.response?.data?.error?.developerMessage}
+					{verifyError
+						? getApiErrorMessage(
+								verifyError,
+								'The verification code could not be verified. Please try again.'
+							)
+						: ''}
 				</Typography>
 
 				{selectedMethod.methodType !== 'authenticatorApp' && (
@@ -350,8 +469,8 @@ export const VerificationModal = ({ open, onClose }) => {
 							<Timer onTimerComplete={() => setEnableResend(true)} />
 						)}
 						<Typography
-							disabled={!enableResend}
-							onClick={enableResend ? handleResendCode : undefined}
+							disabled={!enableResend || isSendingOtp}
+							onClick={enableResend && !isSendingOtp ? handleResendCode : undefined}
 							sx={{
 								color: enableResend ? 'inherit' : 'rgba(0, 0, 0, 0.6)',
 								cursor: enableResend ? 'pointer' : 'not-allowed',
@@ -372,7 +491,7 @@ export const VerificationModal = ({ open, onClose }) => {
 				<Button
 					type="submit"
 					variant="contained"
-					disabled={verificationCode.length < 6}
+					disabled={verificationCode.length < 6 || isVerifyingOtp}
 					sx={styles.verifyButton}
 					endIcon={isVerifyingOtp && <CircularProgress size={'14px'} />}
 				>
@@ -382,16 +501,78 @@ export const VerificationModal = ({ open, onClose }) => {
 		</form>
 	)
 
-	return isGlobalLoading ? (
-		<Box
-			display={'flex'}
-			justifyContent={'center'}
-			alignItems={'center'}
-			height={'100vh'}
-		>
-			<CircularProgress size={'200px'} />
-		</Box>
-	) : (
+	if (isLoading || isFetching || isAutoSendingCode) {
+		return (
+			<Box
+				display="flex"
+				flexDirection="column"
+				justifyContent="center"
+				alignItems="center"
+				gap={2}
+				minHeight="100vh"
+			>
+				<CircularProgress size={56} sx={{ color: '#ffffff' }} />
+				<Typography sx={{ color: '#ffffff' }}>
+					Loading secure verification...
+				</Typography>
+			</Box>
+		)
+	}
+
+	if (isError) {
+		const missingMfaRecord = mfaError?.response?.status === 404
+		return (
+			<Box
+				display="flex"
+				flexDirection="column"
+				justifyContent="center"
+				alignItems="center"
+				minHeight="100vh"
+				px={2}
+			>
+				<Box sx={{ width: '100%', maxWidth: 560 }}>
+					<Alert severity={missingMfaRecord ? 'warning' : 'error'}>
+						{missingMfaRecord
+							? 'No verification methods are configured for this account. Contact your administrator or Synccos support to restore access.'
+							: 'We could not load your verification methods. Please try again.'}
+					</Alert>
+					{!missingMfaRecord && (
+						<Button
+							variant="contained"
+							onClick={() => {
+								defaultMethodHandled.current = false
+								refetch()
+							}}
+							sx={{ mt: 2, ...styles.continueButton }}
+						>
+							Try Again
+						</Button>
+					)}
+				</Box>
+			</Box>
+		)
+	}
+
+	if (isSuccess && !hasMethods) {
+		return (
+			<Box
+				display="flex"
+				justifyContent="center"
+				alignItems="center"
+				minHeight="100vh"
+				px={2}
+			>
+				<Box sx={{ width: '100%', maxWidth: 560 }}>
+					<Alert severity="warning">
+						No verification methods are configured for this account. Contact
+						your administrator or Synccos support to restore access.
+					</Alert>
+				</Box>
+			</Box>
+		)
+	}
+
+	return (
 		<CustomDialog
 			open={open}
 			onClose={onClose}
@@ -407,10 +588,11 @@ export const VerificationModal = ({ open, onClose }) => {
 						</Button>
 						<Button
 							onClick={handleContinue}
+							disabled={!selectedMethod?.id || isSendingOtp}
 							sx={styles.continueButton}
-							endIcon={isSendingOtp && <CircularProgress size={'14px'} />}
+							endIcon={isSendingOtp && <CircularProgress size="14px" />}
 						>
-							Continue
+							{sendValidationError ? 'Retry' : 'Continue'}
 						</Button>
 					</>
 				) : null
