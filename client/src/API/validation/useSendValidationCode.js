@@ -4,7 +4,10 @@ import { authClient } from './validationClient'
 function useSendValidationCode() {
 	return useMutation({
 		mutationKey: ['Validation Code'],
-		mutationFn: (body) => authClient.post('/mfa/send-verification-code', body)
+		mutationFn: (body) =>
+			authClient.post('/mfa/send-verification-code', body, undefined, {
+				timeout: 20000
+			})
 	})
 }
 
