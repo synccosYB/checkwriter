@@ -1,41 +1,40 @@
 export default async (err, req, res, next) => {
   let errorObject;
   try {
-    // compute errorObject
+    // Provider SDKs and service wrappers can reject with plain objects.
+    const source = err && typeof err === 'object' ? err : {};
+    const message = typeof source.message === 'string'
+      ? source.message
+      : typeof err === 'string' ? err : '';
+    const stack = typeof source.stack === 'string' ? source.stack : '';
+    let parsed;
     try {
-      if (!err.message) {
-        errorObject = {
-          developerMessage:
-            'Unknown Error Occured (Received empty error message)',
-          userMessage: 'Unknown Error Occured',
-        };
-      } else {
-        // error.message is parseable object
-        errorObject = JSON.parse(err.message);
-      }
-    } catch (ex) {
-      if (err && err.message && typeof err.message === 'string') {
-        // error.message is string
-        errorObject = {
-          message: err.stack.split('\n')[0],
-        };
-      } else {
-        // error.message is unknown (false, undefined, null etc)
-        errorObject = {
-          message: ex.stack.split('\n')[0],
-          path: ex.stack.split('\n').slice(1).join('\n'),
-        };
-      }
+      parsed = JSON.parse(message);
+    } catch {
+      parsed = null;
     }
 
-    // compute path
-    if (!errorObject.path) {
-      errorObject.path = err.stack.split('\n').slice(1).join('');
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      errorObject = { ...parsed };
+    } else {
+      errorObject = {
+        message: stack.split('\n')[0] || message || 'Unknown Error Occured',
+      };
+    }
+
+    // Preserve structured service errors even when there is no Error.stack.
+    for (const key of ['userMessage', 'developerMessage', 'statusCode', 'type']) {
+      if (errorObject[key] == null && source[key] != null) {
+        errorObject[key] = source[key];
+      }
+    }
+    if (!errorObject.path && stack) {
+      errorObject.path = stack.split('\n').slice(1).join('\n');
     }
 
     // compute userMessage
     if (!errorObject.userMessage) {
-      if (errorObject.statusCode || err.statusCode) {
+      if (errorObject.statusCode || source.statusCode) {
         errorObject.userMessage =
           errorObject.message /*|| err.message*/ || 'Unknown Error Occured';
       } else {
@@ -45,11 +44,15 @@ export default async (err, req, res, next) => {
 
     // compute statusCode
     if (!errorObject.statusCode) {
-      if (err && err.statusCode) {
-        errorObject.statusCode = err.statusCode;
+      if (source.statusCode) {
+        errorObject.statusCode = source.statusCode;
       } else {
         errorObject.statusCode = 500;
       }
+    }
+
+    if (!Number.isInteger(errorObject.statusCode) || errorObject.statusCode < 400 || errorObject.statusCode > 599) {
+      errorObject.statusCode = 500;
     }
 
     // compute developerMessage
@@ -89,13 +92,11 @@ export default async (err, req, res, next) => {
       }
     }
   } catch (ex) {
+    console.error('Error handler failed:', ex instanceof Error ? ex.name : 'Unknown error');
     errorObject = {
       userMessage: 'Something went wrong',
       statusCode: 500,
-      developerMessage: `Error in error-handler middleware - ${
-        ex.stack.split('\n')[0]
-      }`,
-      path: ex.stack.split('\n').slice(1).join('\n'),
+      developerMessage: 'Internal server error',
     };
   }
   if (errorObject.message) {
