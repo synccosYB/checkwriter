@@ -49,11 +49,25 @@ export const sendEmail = async (payload) => {
     await sgMail.send(payload);
     return { statusCode: 200, message: 'Email sent successfully' };
   } catch (err) {
-    console.error('Error sending email:', err);
+    // Do not log the raw provider error: it may contain the recipient,
+    // email body (including OTPs) or request authorization headers.
+    const candidate = err?.response?.statusCode ?? err?.response?.status ?? err?.code;
+    const numericStatus = Number(candidate);
+    const providerStatus = Number.isInteger(numericStatus) &&
+      numericStatus >= 400 && numericStatus <= 599 ? numericStatus : null;
+    console.error('[email-delivery] SendGrid request failed', {
+      providerStatus,
+      category: providerStatus === 401 ? 'authentication'
+        : providerStatus === 403 ? 'authorization-or-sender'
+        : providerStatus === 429 ? 'rate-limit'
+        : providerStatus === 400 ? 'invalid-request'
+        : providerStatus >= 500 ? 'provider-unavailable'
+        : 'delivery-error',
+    });
     throw {
       statusCode: 500,
       userMessage: 'Failed to send email',
-      developerMessage: err.message || JSON.stringify(err),
+      developerMessage: 'Email delivery failed. Please retry or contact support.',
     };
   }
 };
